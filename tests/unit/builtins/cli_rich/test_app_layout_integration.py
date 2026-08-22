@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from kohakuterrarium.builtins.cli_rich.app import RichCLIApp
+from kohakuterrarium.modules.user_command.base import UserCommandResult
 
 
 class _FakeAgent:
@@ -314,3 +315,137 @@ class TestPickerIntegration:
         app._picker_handle_text("b")
         app._picker_handle_text("o")
         assert app.agent_overlay.state.filter_text == "bo"
+
+
+class TestNonInterruptingCommands:
+    """A command flagged ``non_interrupting`` (``/btw``) answers alongside a
+    live turn instead of cancelling it."""
+
+    @staticmethod
+    def _blocking_turn(agent):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def wait_for_release(text, source="cli"):
+            agent.injected.append(text)
+            started.set()
+            await release.wait()
+
+        agent.inject_input = wait_for_release
+        return started, release
+
+    @staticmethod
+    def _stub_slash(agent):
+        seen: list[str] = []
+
+        async def _try_slash_command_text(text):
+            seen.append(text)
+            return UserCommandResult(output="side answer", consumed=True)
+
+        agent._try_slash_command_text = _try_slash_command_text
+        return seen
+
+    @pytest.mark.asyncio
+    async def test_btw_mid_turn_leaves_the_running_turn_alone(self, multi_app):
+        app, engine = multi_app
+        alice = engine.get_creature("c1").agent
+        started, release = self._blocking_turn(alice)
+        seen = self._stub_slash(alice)
+
+        app._handle_submit("alice task")
+        turn_task = app._pending_task
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert app._focused_is_processing() is True
+
+        app._handle_submit("/btw why this file?")
+        # The side command runs detached, so drain it before asserting.
+        await asyncio.wait_for(asyncio.gather(*app._side_tasks), timeout=1)
+
+        assert seen == ["/btw why this file?"]
+        assert alice.interrupt_calls == 0
+        assert turn_task.cancelled() is False
+        assert turn_task.done() is False
+        assert app._pending_task is turn_task
+
+        release.set()
+        await turn_task
+
+    @pytest.mark.asyncio
+    async def test_ordinary_command_mid_turn_still_interrupts(self, multi_app):
+        app, engine = multi_app
+        alice = engine.get_creature("c1").agent
+        started, release = self._blocking_turn(alice)
+        self._stub_slash(alice)
+
+        app._handle_submit("alice task")
+        turn_task = app._pending_task
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        app._handle_submit("/status")
+
+        assert alice.interrupt_calls == 1
+        release.set()
+        await asyncio.gather(turn_task, return_exceptions=True)
+        assert turn_task.cancelled() is True
+
+    @pytest.mark.asyncio
+    async def test_side_task_is_released_once_it_completes(self, multi_app):
+        app, engine = multi_app
+        alice = engine.get_creature("c1").agent
+        self._stub_slash(alice)
+
+        app._handle_submit("/btw idle question")
+        await asyncio.wait_for(asyncio.gather(*app._side_tasks), timeout=1)
+        # The done-callback must drop the task so the set cannot grow forever.
+        assert app._side_tasks == set()
+
+    def test_flag_lookup_is_alias_aware_and_defaults_off(self, multi_app):
+        app, _ = multi_app
+        assert app._is_non_interrupting("/btw hello") is True
+        assert app._is_non_interrupting("/BTW hello") is True
+        assert app._is_non_interrupting("/status") is False
+        assert app._is_non_interrupting("/nonexistent") is False
+
+    @pytest.mark.asyncio
+    async def test_non_consumed_side_result_is_shown_not_turned_into_a_turn(
+        self, multi_app
+    ):
+        """A detached run must never claim _pending_task — a contributed
+        command that opts into the marker but returns consumed=False would
+        otherwise hijack turn tracking mid-turn."""
+        app, engine = multi_app
+        alice = engine.get_creature("c1").agent
+
+        async def _try_slash_command_text(text):
+            return UserCommandResult(output="rewritten text", consumed=False)
+
+        alice._try_slash_command_text = _try_slash_command_text
+
+        app._handle_submit("/btw why?")
+        await asyncio.wait_for(asyncio.gather(*app._side_tasks), timeout=1)
+
+        assert app._pending_task is None
+        assert alice.injected == []
+
+    @pytest.mark.asyncio
+    async def test_ctrl_c_cancels_an_in_flight_side_question(self, multi_app):
+        app, engine = multi_app
+        alice = engine.get_creature("c1").agent
+        started = asyncio.Event()
+
+        async def _try_slash_command_text(text):
+            started.set()
+            await asyncio.Event().wait()
+
+        alice._try_slash_command_text = _try_slash_command_text
+
+        app._handle_submit("/btw slow question")
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task = next(iter(app._side_tasks))
+
+        app._on_ctrl_c()
+
+        # Ctrl+C reaches the side question rather than arming the exit prompt.
+        assert app._ctrl_c_armed is False
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled() is True

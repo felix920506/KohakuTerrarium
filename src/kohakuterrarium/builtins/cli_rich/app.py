@@ -70,7 +70,10 @@ from kohakuterrarium.builtins.user_commands import (
     list_builtin_user_commands,
 )
 from kohakuterrarium.llm.profiles import list_all as list_all_presets
-from kohakuterrarium.modules.user_command.base import parse_slash_command
+from kohakuterrarium.modules.user_command.base import (
+    parse_slash_command,
+    resolve_registered_command,
+)
 from kohakuterrarium.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -111,6 +114,10 @@ class RichCLIApp(AppPickersMixin, AppOutputMixin, AppMultiCreatureMixin, AppDriv
         self._pending_task: asyncio.Task | None = None
         self._pending_task_target: str | None = None
         self._turn_tasks: dict[str, asyncio.Task] = {}
+        # Side-question tasks run alongside a turn, so they are deliberately
+        # kept out of _pending_task / _turn_tasks where a later submit would
+        # cancel them.
+        self._side_tasks: set[asyncio.Task] = set()
         self._ctrl_c_armed = False
         self._ctrl_c_reset_task: asyncio.Task | None = None
         self._render_ticker_task: asyncio.Task | None = None
@@ -211,7 +218,7 @@ class RichCLIApp(AppPickersMixin, AppOutputMixin, AppMultiCreatureMixin, AppDriv
                     await self._ctrl_c_reset_task
                 except (asyncio.CancelledError, Exception):
                     pass
-            pending = set(self._turn_tasks.values())
+            pending = set(self._turn_tasks.values()) | set(self._side_tasks)
             if self._pending_task:
                 pending.add(self._pending_task)
             for task in pending:
@@ -220,6 +227,7 @@ class RichCLIApp(AppPickersMixin, AppOutputMixin, AppMultiCreatureMixin, AppDriv
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
             self._turn_tasks.clear()
+            self._side_tasks.clear()
             self.app = None
             print()  # Leave the shell cursor on a clean line.
 
@@ -456,6 +464,13 @@ class RichCLIApp(AppPickersMixin, AppOutputMixin, AppMultiCreatureMixin, AppDriv
             spawn(self._mid_turn_inject(text, target_agent))
             return
 
+        # A non-interrupting command answers alongside the live turn, so it
+        # must run before the cancel / interrupt path below.
+        if is_slash and self._is_non_interrupting(text):
+            self._commit_user_message(text)
+            self._spawn_side_command(text)
+            return
+
         pending = self._focused_pending_task()
         focused_processing = self._focused_is_processing()
         if pending and not pending.done():
@@ -564,6 +579,26 @@ class RichCLIApp(AppPickersMixin, AppOutputMixin, AppMultiCreatureMixin, AppDriv
         self._pending_task_target = key
         return task
 
+    def _is_non_interrupting(self, text: str) -> bool:
+        """Whether a slash command may run without disturbing the live turn."""
+        name, _ = parse_slash_command(text)
+        cmd = resolve_registered_command(self._command_registry, name)
+        # The live registry is only wired once run() starts; fall back to the
+        # catalog so the flag is never silently lost before then.
+        if cmd is None:
+            cmd = get_builtin_user_command(name)
+        return bool(getattr(cmd, "non_interrupting", False))
+
+    def _spawn_side_command(self, text: str) -> asyncio.Task:
+        """Run a command detached from the focused creature's turn tracking."""
+        # The live region belongs to the running turn, so the only progress
+        # affordance available here is a scrollback line.
+        self._commit_text("[dim]· thinking on the side…[/dim]")
+        task = spawn(self._handle_slash(text, side=True))
+        self._side_tasks.add(task)
+        task.add_done_callback(self._side_tasks.discard)
+        return task
+
     def _spawn_slash(self, text: str) -> asyncio.Task:
         """Run a slash command and associate it with the focused creature."""
         target_id = self._focused_target_id()
@@ -636,7 +671,7 @@ class RichCLIApp(AppPickersMixin, AppOutputMixin, AppMultiCreatureMixin, AppDriv
             pass
         self._invalidate()
 
-    async def _handle_slash(self, text: str) -> None:
+    async def _handle_slash(self, text: str, *, side: bool = False) -> None:
         target_id = self._focused_target_id()
         target_agent = self.agent
         target_region = self.live_region
@@ -690,7 +725,9 @@ class RichCLIApp(AppPickersMixin, AppOutputMixin, AppMultiCreatureMixin, AppDriv
 
         if result.error:
             self._commit_text(f"[red]{result.error}[/red]")
-        elif result.output and result.consumed:
+        elif result.output and (result.consumed or side):
+            # A detached run must never claim the turn-tracking slots, so a
+            # non-consumed result is shown rather than fed back as a turn.
             self._commit_text(result.output)
         elif result.output:
             self._spawn_agent_turn(
@@ -777,9 +814,23 @@ class RichCLIApp(AppPickersMixin, AppOutputMixin, AppMultiCreatureMixin, AppDriv
             except Exception as e:
                 logger.exception("Interrupt failed", error=str(e))
 
+    def _cancel_side_tasks(self) -> bool:
+        """Cancel in-flight side commands; True when any were still live."""
+        live = [task for task in self._side_tasks if not task.done()]
+        for task in live:
+            task.cancel()
+        if live:
+            self._commit_text("[dim]Side question cancelled.[/dim]")
+            self._invalidate()
+        return bool(live)
+
     def _on_ctrl_c(self) -> None:
         if self._focused_is_processing():
             self._on_interrupt()
+            return
+        # A side question outlives its submit, so it is the next thing Ctrl+C
+        # should reach once no turn is running.
+        if self._cancel_side_tasks():
             return
         if self._ctrl_c_armed:
             self._exit_requested = True
