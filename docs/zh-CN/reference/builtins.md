@@ -265,6 +265,7 @@ KohakuTerrarium 随附的所有内置工具、子代理、输入、输出、用�
 | `/clear` | | 清除对话（session log 仍会保留历史）。 |
 | `/model [name]` | `/llm` | 显示目前模型或切换 profile。 |
 | `/compact` | | 手动压缩上下文。 |
+| `/btw <问题>` | （无） | 就当前对话提出一个只读的旁支问题。由一次性的沙箱子智能体回答（不可写入、不可执行 shell、不可与其他 creature 通信），答案不会写入对话。在 rich CLI 中，它不会打断正在进行的回合。 |
 | `/regen` | `/regenerate`, `/retry` | 将上一轮 assistant 回应作为 sibling branch 重新执行。 |
 | `/edit <message_index> <new content>` | （无） | 编辑过去的 user message，并从该点作为新 branch 重跑。 |
 | `/branch [<turn> <branch_id>\|latest]` | `/br` | 列出或切换 regen/edit alternatives 的 live branch。 |

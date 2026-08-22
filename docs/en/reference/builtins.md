@@ -318,6 +318,7 @@ Slash commands available inside input modules. Under
 | `/clear` | | Clear conversation (the session log retains history). |
 | `/model [name]` | `/llm` | Show current model or switch profile. Accepts canonical `provider/name[@variations]`. |
 | `/compact` | | Manual context compaction. |
+| `/btw <question>` | (none) | Ask a read-only side question about the current conversation. Answered by a throwaway sandboxed sub-agent (no writes, no shell, no messaging other creatures); the answer is never added to the conversation. In the rich CLI it runs without interrupting a turn already in progress. |
 | `/regen` | `/regenerate`, `/retry` | Re-run the last assistant turn as a sibling branch. |
 | `/edit <message_index> <new content>` | (none) | Edit a past user message and re-run from that point as a new branch. |
 | `/branch [<turn> <branch_id>\|latest]` | `/br` | List or switch the live branch for regen/edit alternatives. |
