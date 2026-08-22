@@ -54,7 +54,10 @@ from kohakuterrarium.builtins.cli_rich.multiplex import MultiplexedRichOutput
 from kohakuterrarium.builtins.cli_rich.output import RichCLIOutput
 from kohakuterrarium.builtins.cli_rich.roster import RosterWidget
 from kohakuterrarium.modules.output.event import OutputEvent
-from kohakuterrarium.modules.user_command.base import UserCommandContext
+from kohakuterrarium.modules.user_command.base import (
+    UserCommandContext,
+    resolve_registered_command,
+)
 from kohakuterrarium.terrarium.events import EventFilter, EventKind
 from kohakuterrarium.terrarium.service import LocalTerrariumService
 from kohakuterrarium.utils.logging import get_logger
@@ -631,12 +634,7 @@ class AppMultiCreatureMixin:
         """Run engine-aware commands with focused-creature context."""
         if self.engine is None:
             return False
-        cmd = self._command_registry.get(name)
-        if cmd is None:
-            for candidate in self._command_registry.values():
-                if name in (getattr(candidate, "aliases", None) or []):
-                    cmd = candidate
-                    break
+        cmd = resolve_registered_command(self._command_registry, name)
         if cmd is None:
             return False
         if name not in _TOPOLOGY_COMMANDS and not getattr(cmd, "needs_engine", False):

@@ -121,6 +121,10 @@ class BaseUserCommand:
     """Base class with error handling."""
 
     aliases: ClassVar[list[str]] = []
+    # Frontends may dispatch this command concurrently with a live turn
+    # instead of interrupting it. Only safe for commands that neither read
+    # mutable turn state nor write to the conversation.
+    non_interrupting: ClassVar[bool] = False
 
     async def execute(
         self, args: str, context: UserCommandContext
@@ -134,6 +138,17 @@ class BaseUserCommand:
     async def _execute(
         self, args: str, context: UserCommandContext
     ) -> UserCommandResult: ...
+
+
+def resolve_registered_command(registry: dict[str, Any], name: str) -> Any | None:
+    """Look a command up in a registry by canonical name, then by alias."""
+    command = registry.get(name)
+    if command is not None:
+        return command
+    for candidate in registry.values():
+        if name in (getattr(candidate, "aliases", None) or []):
+            return candidate
+    return None
 
 
 def parse_slash_command(text: str) -> tuple[str, str]:

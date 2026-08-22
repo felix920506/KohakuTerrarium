@@ -38,6 +38,13 @@ leaf module.
   `input_module`, `output_fn`, `extra`
 - `UserCommandResult`: return type; `output`, `data`, `consumed`, `error`
 - `parse_slash_command(text)`: `"/model gpt-5"` → `("model", "gpt-5")`
+- `resolve_registered_command(registry, name)`: look a command up in a
+  `{name: command}` registry by canonical name, then by alias
+- `BaseUserCommand.non_interrupting`: opt-in marker (default `False`)
+  telling a frontend the command may run alongside a live turn rather
+  than interrupting it. Only set it on a command that neither reads
+  mutable turn state nor writes to the conversation — `/btw` is the
+  built-in example
 - UI payload constructors: return plain dicts that frontends switch on
   via `data["type"]`:
   - `ui_text(message)`: plain text block
