@@ -32,6 +32,7 @@ import pytest
 
 from kohakuterrarium.bootstrap import agent_init as _agent_init
 from kohakuterrarium.bootstrap import llm as _bootstrap_llm
+from kohakuterrarium.builtins.user_commands import get_builtin_user_command
 from kohakuterrarium.builtins.subagents.research import RESEARCH_CONFIG
 from kohakuterrarium.builtins.tools import web_search
 from kohakuterrarium.builtins.tools.web_search import WebSearchTool
@@ -1381,6 +1382,10 @@ class TestModulesIntegration:
             script=[
                 ScriptEntry("LLM saw the reworded text", match="REWORDED"),
                 ScriptEntry("LLM saw the unknown command", match="unknown-command"),
+                ScriptEntry(
+                    "the parser lives in parsing/", match="where is the parser"
+                ),
+                ScriptEntry("nothing carried over", match="what did I just ask"),
             ]
         )
         # Register our commands on the input module's dispatcher, exactly
@@ -1390,7 +1395,16 @@ class TestModulesIntegration:
         context = UserCommandContext(
             agent=agent, session=getattr(agent, "session", None)
         )
-        agent.input.set_user_commands({"ping": ping, "reword": reword}, context)
+        # The builtin /btw joins the two custom commands, exactly as
+        # ``_init_user_commands`` merges builtins with contributed commands.
+        agent.input.set_user_commands(
+            {
+                "ping": ping,
+                "reword": reword,
+                "btw": get_builtin_user_command("btw"),
+            },
+            context,
+        )
 
         await agent.start()
         try:
@@ -1469,6 +1483,37 @@ class TestModulesIntegration:
             assert disabled_result.error is not None
             assert "disabled" in disabled_result.error
             agent.skills.enable("deploy")
+
+            # ── /btw: a read-only side question (builtins/user_commands/btw.py) ──
+            # It forks the conversation into a throwaway sub-agent, so the
+            # answer must never land in the main conversation or the job store.
+            convo_before = agent.controller.conversation.to_messages()
+            jobs_before = len(agent.executor.job_store.get_all_statuses())
+            calls_before = agent.llm.call_count
+
+            await agent.inject_input("/btw where is the parser?")
+
+            btw_results = agent._recorder.activities_of_type("command_result")
+            assert "the parser lives in parsing/" in btw_results[-1].detail
+            # The side agent ran, but on a snapshot — the live conversation
+            # is byte-identical and no job was recorded against the host.
+            assert agent.llm.call_count > calls_before
+            assert agent.controller.conversation.to_messages() == convo_before
+            assert len(agent.executor.job_store.get_all_statuses()) == jobs_before
+            # The side agent saw the host's transcript as context.
+            side_prompt = " ".join(
+                str(m.get("content", "")) for m in agent.llm.last_messages or []
+            )
+            assert "REWORDED: fix this please" in side_prompt
+
+            # /btw is fully ephemeral: a second one cannot see the first.
+            await agent.inject_input("/btw what did I just ask you?")
+            second_prompt = " ".join(
+                str(m.get("content", "")) for m in agent.llm.last_messages or []
+            )
+            assert "where is the parser" not in second_prompt
+            assert "the parser lives in parsing/" not in second_prompt
+            assert agent.controller.conversation.to_messages() == convo_before
 
             # is_running reflects the running input module.
             assert agent.input.is_running is True

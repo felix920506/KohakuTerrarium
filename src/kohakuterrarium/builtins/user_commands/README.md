@@ -14,6 +14,7 @@ Built-in slash commands (`/help`, `/clear`, `/compact`, `/model`, `/plugin`,
 | `exit.py`     | `/exit`         | INPUT | `quit`, `q`  | Graceful shutdown (`ui_confirm`)                                                                                                           |
 | `clear.py`    | `/clear`        | AGENT | (none) | Wipe conversation context; emit `context_cleared` event (`ui_confirm` + `ui_notify`)                                                       |
 | `compact.py`  | `/compact`      | AGENT | (none) | Trigger manual context compaction now (`ui_notify`)                                                                                        |
+| `btw.py`      | `/btw <question>` | AGENT | (none) | Read-only side question about the current conversation, answered by a throwaway sandboxed sub-agent                                        |
 | `model.py`    | `/model [name]` | AGENT | `llm`        | List models or switch profile (`ui_select` / `ui_notify`)                                                                                  |
 | `plugin.py`   | `/plugin`       | AGENT | `plugins`    | List plugins or toggle enable/disable (`ui_select`)                                                                                        |
 | `regen.py`    | `/regen`        | AGENT | `regenerate` | Regenerate the last assistant response with current settings                                                                               |
@@ -58,6 +59,12 @@ The `layer` class attribute determines which pathway executes the command.
   (`core/agent_messages.py`).
 - `plugin` toggles go through the agent's `PluginManager`; disabled
   plugins are still loaded so they can be re-enabled without restart.
+- `btw` sets `non_interrupting = True`. That marker tells a frontend the
+  command is safe to run *beside* a live turn: the rich CLI dispatches it
+  as a detached task instead of taking its usual cancel-the-turn-then-run
+  path. The command reads a detached conversation snapshot and answers in
+  a separate sub-agent (`modules/subagent/side_question.py`), so it writes
+  nothing back — that is what makes the marker safe to set.
 
 ## See also
 
